@@ -1,68 +1,67 @@
-"""Cetus X DART - 3D printed "fastest drone" style body for the BetaFPV Cetus X.
+"""Cetus X DART v0.3 - slim 3D printed body for the BetaFPV Cetus X.
 
-Units mm. z = thrust axis (props / camera at +z, tail at -z).
-x = Betaflight "front" (between motors), y = left.
-z = 0 is the joint between body and nose, and the top of the nacelles.
+Units mm. z = thrust axis (props and camera at +z, tail at -z).
+x = Betaflight front (between two motors, where the camera looks), y = left.
 
-The geometry around the FC is the stock Cetus X: 95 mm wheelbase, FC with
-its corners pointing at the motors, FC flat under the props. Only the shell
-changes, so Betaflight needs no reconfiguration and the 32 mm motor leads
-still reach.
+Same layout as the stock Cetus X: props on top, FC flat under them with its
+corners toward the motors, 95 mm wheelbase. Betaflight needs no changes and
+the 32 mm motor leads reach. The FC corners sit in pockets inside the pylon
+roots; the nose has four smooth root fairings that close the pockets.
+
+z = 0 is the body / nose joint and the top of the nacelles.
+
+Parts and print orientation (no supports anywhere)
+  body       upright, nacelle tips and the bottom ring on the bed (z = -24)
+  nose       upright, base on the bed
+  tail       upright, standing on its tip and the 4 fin feet (brim)
+  motor_cup  motor face down (x4)
+  dock       upside down
 """
 from __future__ import annotations
 import math
 from dataclasses import dataclass
 import numpy as np
-from manifold3d import Manifold as M, CrossSection as CS
+from scipy.interpolate import PchipInterpolator
+from manifold3d import Manifold as M, CrossSection as CS, Mesh
 
-SEG = 96
+SEG = 192
 
 
 @dataclass
 class P:
-    # stock hardware
+    # stock Cetus X hardware
     wheelbase: float = 95.0
-    prop_d: float = 50.3
-    prop_z0: float = 10.5          # prop bottom above motor base
+    prop_d: float = 50.3           # Gemfan 2020
+    prop_z0: float = 10.5          # prop bottom above the motor base
     prop_z1: float = 15.0
-    motor_d: float = 14.2
+    motor_d: float = 14.2          # 1103
     motor_h: float = 10.5
-    motor_hole_c: float = 8.5      # M1.6 on 8.5 circle
+    motor_hole_c: float = 8.5      # M1.6 on 8.5
     motor_hole_d: float = 1.9
     motor_holes: int = 4
     fc_board: float = 32.0
     fc_spacing: float = 26.0
-    fc_pilot_d: float = 1.2        # M1.4 self tapping
-    cam_w: float = 14.0
+    fc_pilot_d: float = 1.2        # M1.4 self tapping (1.7 for M2)
+    fc_z: float = -5.6             # underside of the FC board
+    cam_w: float = 14.0            # C04 nano
     cam_depth: float = 12.0
     cam_lens_d: float = 9.4
-    cam_tilt: float = 25.0         # camera canted toward front (deg). 0 = on the axis
-    cell: tuple = (62.0, 15.5, 6.7)  # BT2.0 450 mAh
-    bt_plug: tuple = (9.6, 5.6)    # female BT2.0 pocket in the dock
-    # airframe
-    fus_r: float = 19.5            # max fuselage radius (props clear it at 2.5 mm+)
-    tail_r: float = 14.0           # radius at tail joint
-    z_tail_joint: float = -80.0
-    z_tip: float = -96.0           # tail cone tip
-    nac_tip: float = -44.0         # nacelle tail cone tip
-    fin_r: float = 37.0            # tail fins = landing legs
-    fin_z: float = -106.0
-    fc_bay_r: float = 16.9
-    fc_floor: float = -5.6         # bottom of FC board
-    bay_r: float = 10.6            # battery tube
-    lip_r: float = 8.6
+    cam_tilt: float = 25.0
+    cell: tuple = (62.0, 15.5, 6.7)  # BT2.0 450 mAh, two stacked
+    bt_plug: tuple = (9.6, 5.6)
+    # shape
+    R_fus: float = 19.5            # fuselage radius at the FC
+    nose_len: float = 40.0
+    z_bed: float = -24.0           # bottom of the body = nacelle tips = tail joint
+    z_tip: float = -88.0           # tail tip = fin feet
+    bump: float = 4.6              # root fairing height (radial) at 45 deg
+    wall: float = 0.8
     nac_r: float = 8.5
     nac_bore: float = 6.65
-    chan_w: float = 6.6
-    chan_z: tuple = (-5.2, -1.2)
-    pyl_w_root: float = 12.0
-    pyl_w_tip: float = 9.0
+    spigot: float = 3.0
+    tail_sleeve: float = 2.5
+    chan: tuple = (6.6, -2.3, -6.5)  # lead channel width, z top, z bottom
     fit: float = 0.15
-    wall: float = 0.8              # fuselage shell
-    wall_thin: float = 0.8        # pylons, nacelles (2 perimeters)
-    z_fc_bay: float = -7.5         # bottom of the FC bay
-    z_rib_top: float = -17.5       # dock stop (dock top touches the funnel rim)
-    dock_h: float = 4.0              # radial clearance on sliding joints
 
     @property
     def arm(self):
@@ -71,8 +70,9 @@ class P:
 
 p = P()
 
-
 # ------------------------------------------------------------------ helpers
+
+
 def cyl(r, z0, z1, r1=None, seg=SEG):
     return M.cylinder(z1 - z0, r, r if r1 is None else r1, seg).translate([0, 0, z0])
 
@@ -87,14 +87,14 @@ def _ccw(pts):
 
 
 def revolve(pts, seg=SEG, deg=360.0):
-    return M.revolve(CS([_ccw(list(pts))]), seg, deg)
+    return M.revolve(CS([_ccw([(float(a), float(b)) for a, b in pts])]), seg, deg)
 
 
 def polar(m, deg):
     return m.rotate([0, 0, deg])
 
 
-def _u(ms):
+def U(ms):
     out = ms[0]
     for m in ms[1:]:
         out = out + m
@@ -108,161 +108,231 @@ def motor_xy(a):
     return p.arm * math.cos(math.radians(a)), p.arm * math.sin(math.radians(a))
 
 
-# ------------------------------------------------------------------ profiles
-def body_r(z):
-    """outer radius of the main body, z in [z_tail_joint, 0]"""
-    if z >= -10:
-        return p.fus_r
-    s = (-10 - z) / (-10 - p.z_tail_joint)
-    return p.tail_r + (p.fus_r - p.tail_r) * (0.5 + 0.5 * math.cos(math.pi * s))
+def smooth(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
 
 
-def body_outer():
-    zs = np.linspace(0, p.z_tail_joint, 40)
-    pts = [(0, 0)] + [(body_r(z), z) for z in zs] + [(0, p.z_tail_joint)]
-    return revolve(pts)
+def loft(sections):
+    """watertight mesh through closed loops with the same point count"""
+    import trimesh
+    n = len(sections[0])
+    V = np.array([pt for sec in sections for pt in sec], dtype=np.float64)
+    F = []
+    for i in range(len(sections) - 1):
+        a0, b0 = i * n, (i + 1) * n
+        for j in range(n):
+            k = (j + 1) % n
+            F.append((a0 + j, b0 + j, b0 + k)); F.append((a0 + j, b0 + k, a0 + k))
+    for i in (0, len(sections) - 1):
+        c = np.mean(V[i * n:(i + 1) * n], axis=0)
+        ci = len(V)
+        V = np.vstack([V, c[None]])
+        for j in range(n):
+            F.append((ci, i * n + j, i * n + (j + 1) % n))
+    t = trimesh.Trimesh(V, np.array(F), process=False)
+    t.merge_vertices()
+    trimesh.repair.fix_winding(t)
+    trimesh.repair.fix_normals(t)
+    return M(Mesh(vert_properties=np.asarray(t.vertices, dtype=np.float32), tri_verts=np.asarray(t.faces, dtype=np.uint32)))
 
 
-# ------------------------------------------------------------------ pylon
-def pylon(off=0.0, r_tip=None):
-    """one pylon along +x (root inside the fuselage, tip at nacelle axis).
-    off > 0 gives the inner cavity (walls of thickness off)."""
-    r0, r1 = 14.0, p.fus_r
-    rt = p.arm if r_tip is None else r_tip
-    ch = 1.8
-    zr = -14.0
-    slope = 1.05                    # trailing edge sweeps back ~46 deg (cavity prints without support)
-
-    def zte(r):
-        return zr - (r - r1) * slope + off * 1.5
-
-    def w(r):
-        t = (r - r0) / (p.arm - r0)
-        return (p.pyl_w_root + (p.pyl_w_tip - p.pyl_w_root) * t) / 2 - off
-
-    def ring(r, z, le):
-        if le:
-            c = ch * (w(r) / (p.pyl_w_root / 2))
-            return [(r, s * (w(r) - c), z) for s in (1, -1)] + [(r, s * w(r), z - c) for s in (1, -1)]
-        return [(r, s * w(r), z) for s in (1, -1)]
-    zl = -off
-    a = M.hull_points(ring(r0, zl, 1) + ring(r1 + 0.5, zl, 1) + ring(r1 + 0.5, zr + off * 1.5 - 0.55, 0) + ring(r0, zr + off * 1.5, 0))
-    b = M.hull_points(ring(r1, zl, 1) + ring(rt, zl, 1) + ring(rt, zte(rt), 0) + ring(r1, zte(r1), 0))
-    return a + b
+def shell_interior(rfun, z0, z1, w, clip=None, n=400):
+    """true normal offset (by w) of the body of revolution r = rfun(z)"""
+    from shapely.geometry import Polygon, box as sbox
+    zs = np.linspace(z0, z1, n)
+    right = [(rfun(z), z) for z in zs]
+    sec = Polygon(right + [(-r, z) for r, z in right[::-1]]).buffer(-w, quad_segs=24)
+    half = sec.intersection(sbox(0, -500, 500, 500))
+    if clip:
+        half = half.intersection(sbox(0, clip[0], 500, clip[1]))
+    geoms = [half] if half.geom_type == 'Polygon' else list(half.geoms)
+    out = [revolve([(max(x, 0.0), y) for x, y in list(g.exterior.coords)[:-1]]) for g in geoms if g.area > 1e-3]
+    return U(out)
 
 
+# ------------------------------------------------------------------ outer shape
+_ZP = [-88, -86, -82, -78, -75, -66, -56, -45, -34, -24, -16, -8, 0]
+_RP = [0.0, 2.0, 6.0, 9.8, 11.6, 12.0, 12.9, 14.6, 16.6, 18.3, 19.15, 19.5, 19.5]
+_low = PchipInterpolator(_ZP, _RP)
+
+
+def R(z):
+    """axisymmetric part of the shape: nose ellipse + body + tail"""
+    if z >= 0:
+        s = min(z / p.nose_len, 1.0)
+        return p.R_fus * math.sqrt(max(1 - s * s, 0.0))
+    if z <= p.z_tip:
+        return 0.0
+    return float(_low(z))
+
+
+def bump_h(z):
+    """height of the 45 deg root fairings: they run down the pylon root and
+    fade into the nose before the props"""
+    if z >= 0:
+        return p.bump * (1 - smooth(z / 10.0))
+    return p.bump * smooth((z + 17.0) / 11.0)
+
+
+def G(theta):
+    g = 0.0
+    for a in MOTOR_ANGLES:
+        c = math.cos(theta - math.radians(a))
+        if c > 0:
+            g = max(g, c ** 28)
+    return g
+
+
+NTH = 256
+_TH = np.linspace(0, 2 * math.pi, NTH, endpoint=False)
+_G = np.array([G(t) for t in _TH])
+
+
+def ring(z, off=0.0):
+    rho = R(z) + bump_h(z) * _G - off
+    rho = np.maximum(rho, 0.05)
+    return [(r * math.cos(t), r * math.sin(t), z) for r, t in zip(rho, _TH)]
+
+
+def outer_loft(z0, z1, n):
+    zs = np.linspace(z0, z1, n)
+    return loft([ring(z) for z in zs])
+
+
+# ------------------------------------------------------------------ nacelle
 def nac_r(z):
-    """nacelle radius: motor cowling at the top, short tail cone (like the reference)"""
-    if z >= -7.0:
+    """cowling around the motor cup, then a teardrop tail down to the bed"""
+    zc = -6.5
+    if z >= zc:
         return p.nac_r
-    if z >= -20.0:
-        return p.nac_r + (5.6 - p.nac_r) * (-7.0 - z) / 13.0
-    return 5.6 + (0.8 - 5.6) * (-20.0 - z) / (-20.0 - p.nac_tip)
+    u = min((zc - z) / (zc - p.z_bed), 1.0)
+    return p.nac_r * max(1 - u ** 1.5, 0.0) ** 0.95
 
 
 def nacelle(hollow=False):
-    zs = [0.0, -7.0, -20.0, p.nac_tip]
+    zs = np.linspace(-6.5, p.z_bed, 70)
     if not hollow:
-        return revolve([(0, 0.0)] + [(nac_r(z), z) for z in zs] + [(0, p.nac_tip)])
-    w = p.wall_thin
-    ri = p.nac_r - w
-    pts = [(0, -5.9), (p.nac_bore, -5.9), (ri, -5.9 - (ri - p.nac_bore))]
-    for z in [-8.0, -20.0, p.nac_tip + 7.0]:
-        pts.append((max(nac_r(z) - w, 0.3), z))
-    pts.append((0, p.nac_tip + 7.0))
-    return revolve(pts)
+        return revolve([(0, 0), (p.nac_r, 0)] + [(nac_r(z), z) for z in zs[:-1]] + [(0.5, p.z_bed), (0, p.z_bed)])
+    inner = shell_interior(lambda z: nac_r(z) if z <= 0 else p.nac_r, p.z_bed, 3, p.wall, clip=(p.z_bed + 4.0, -6.0))
+    # bore for the cup, 45 deg into the hollow
+    ri = p.nac_r - p.wall
+    return inner + revolve([(0, -6.0 - (ri - p.nac_bore) - 0.2), (ri, -6.0 - (ri - p.nac_bore) - 0.2),
+                            (ri, -6.0 - (ri - p.nac_bore)), (p.nac_bore, -6.0), (p.nac_bore, 0.5), (0, 0.5)])
+
+
+# ------------------------------------------------------------------ pylon
+# planform (r, leading edge z, trailing edge z, thickness). Leading edge on
+# top, rounded. Trailing edge sweeps back toward the nacelle at 60 deg so the
+# blunt base is either on the bed or steeper than 55 deg (upright print).
+PYL = [(16.0, 0.0, -13.0, 11.5), (21.0, 0.0, -13.0, 11.5), (24.0, -0.2, -17.3, 11.3), (27.0, -0.45, -21.6, 11.1),
+       (28.7, -0.6, -24.0, 11.0), (36.0, -1.3, -24.0, 10.8), (41.0, -1.7, -24.0, 10.8), (47.5, -2.0, -24.0, 10.8)]
+
+
+def pylon_section(r, z_le, z_te, t, off, n=96):
+    e = min(5.0, 0.5 * t)
+    tb = 0.35 * t
+    half = []
+    for z in np.linspace(z_le, z_te, 200):
+        if z >= z_le - e:
+            h = (t / 2) * math.sqrt(max(1 - ((z - (z_le - e)) / e) ** 2, 0))
+        else:
+            h = tb / 2 + (t / 2 - tb / 2) * ((z - z_te) / (z_le - e - z_te))
+        zz = z
+        if off:
+            h = h - off
+            if h <= 0.0 or z > z_le - off:
+                continue
+            zz = max(z, z_te + off * 1.25)
+        half.append((max(h, 0.0), zz))
+    pts = np.array([(h, z) for h, z in half] + [(-h, z) for h, z in half[::-1]])
+    keep = [0] + [i for i in range(1, len(pts)) if np.hypot(*(pts[i] - pts[i - 1])) > 1e-6]
+    pts = pts[keep]
+    closed = np.vstack([pts, pts[:1]])
+    seg = np.r_[0, np.cumsum(np.hypot(*np.diff(closed, axis=0).T))]
+    u = np.linspace(0, seg[-1], n, endpoint=False)
+    y = np.interp(u, seg, closed[:, 0]); z = np.interp(u, seg, closed[:, 1])
+    return [(r, yy, zz) for yy, zz in zip(y, z)]
+
+
+def pylon(off=0.0):
+    rr = np.linspace(PYL[0][0], PYL[-1][0] - (6.0 if off else 0.0), 36)
+    cols = list(zip(*PYL))
+    zl = np.interp(rr, cols[0], cols[1]); zt = np.interp(rr, cols[0], cols[2]); tt = np.interp(rr, cols[0], cols[3])
+    return loft([pylon_section(r, a, b, t, off) for r, a, b, t in zip(rr, zl, zt, tt)])
 
 
 # ------------------------------------------------------------------ body
-def funnel_z(r):
-    """underside of the 45 deg funnel under the FC bay"""
-    return p.z_fc_bay - (p.fc_bay_r - r) - 0.8 * math.sqrt(2)
-
-
-def battery_ribs():
-    """45 deg funnel under the FC bay (dock stops against it, wires pass
-    through its 8 mm hole) and 4 fins that keep the dock and the two cells on
-    the axis. Cells: 15.5 wide along x, stacked along y (2 x 6.7)."""
-    zb, rf = p.z_fc_bay, p.fc_bay_r
-    d = 0.8 * math.sqrt(2)
-    r_hole = 8.0
-    funnel = revolve([(r_hole, zb - (rf - r_hole)), (19.0, zb + (19 - rf)), (19.0, zb + (19 - rf) - d), (r_hole, zb - (rf - r_hole) - d)]).translate([0, 0, 0.12])
-    c = p.cell
-    gx, gy = c[1] / 2 + 0.3, c[2] + 0.3
-    out = []
-    for a, g in ((0, gx), (180, gx), (90, gy), (270, gy)):
-        out.append(polar(box(g, 19.0, -0.4, 0.4, p.z_tail_joint + 1.5, zb), a))
-    below = revolve([(0, -200), (60, -200), (60, funnel_z(60) + 0.3), (0, funnel_z(0) + 0.3)])
-    fins = _u(out) ^ below
-    # open the middle: fins only at the dock / cell tops and at the cell bottoms.
-    # the lower window end slopes at 45 deg so the flipped print has no flat ceiling
-    z_hi, z_lo, rw = p.z_rib_top - p.dock_h - 10.0, p.z_tail_joint + 26.0, 30.0
-    win = revolve([(0, z_hi), (rw, z_hi), (rw, z_lo), (0, z_lo - rw)])
-    funnel = funnel ^ box(-30, 30, -30, 30, -100, zb + 0.3)
-    return ((fins - win) + funnel) ^ body_outer()
+def tail_sleeve_r():
+    out = R(p.z_bed) - p.wall - 1.35
+    return out - 0.8, out
 
 
 def body():
-    b = body_outer()
-    # spigot for the tail cap + bayonet lugs
-    sp = cyl(p.bay_r + 1.0, p.z_tail_joint - 5, p.z_tail_joint + 0.01)
-    lug_prof = [(p.bay_r + 0.9, -82.0), (p.bay_r + 1.9, -83.0), (p.bay_r + 1.9, -84.6), (p.bay_r + 0.9, -84.6)]
-    lug = revolve(lug_prof, SEG, 20).rotate([0, 0, -10])
-    sp = sp + lug + lug.rotate([0, 0, 180])
+    zb, w = p.z_bed, p.wall
+    fc_r = 16.9                                   # FC bay (board edges at 16)
+    sp_in, sp_out = 17.2, 18.0                    # nose spigot (in 4 arcs between the FC slots)
+    s_in, s_out = tail_sleeve_r()
+    ring_in = s_out + p.fit
+    b = outer_loft(zb, 0.0, 90)
+    # nose spigot + snap bead
+    sp = revolve([(sp_in, -0.1), (sp_out, -0.1), (sp_out, p.spigot - 0.4), (sp_out - 0.4, p.spigot), (sp_in, p.spigot)])
+    sp = sp + revolve([(sp_out - 0.1, 1.0), (sp_out + 0.25, 1.35), (sp_out + 0.25, 1.8), (sp_out - 0.1, 2.15)])
     b = b + sp
     for a in MOTOR_ANGLES:
         x, y = motor_xy(a)
         b = b + polar(pylon(), a) + nacelle().translate([x, y, 0])
 
     cut = []
-    # FC bay, then a hollow shell (wall p.wall) down to the tail, then the spigot bore
-    zb = p.z_fc_bay
-    cut.append(cyl(p.fc_bay_r, zb - 0.1, 0.5))
-    zA = p.z_tail_joint + 4.0
-    zs = np.linspace(zb - 1.4, zA, 30)
-    inner = [(0, zb - 0.05), (p.fc_bay_r - 0.05, zb - 0.05)] + [(min(body_r(z) - p.wall, p.fc_bay_r + (zb - z)), z) for z in zs] + [(0, zs[-1])]
+    # interior: tail ring bore at the bottom, skin, 45 deg up into the FC bay
+    zs = np.linspace(zb, 0.0, 120)
+    inner = [(0, zb - 1), (ring_in, zb - 1), (ring_in, zb + p.tail_sleeve + 0.1)]
+    for z in zs:
+        if z > zb + p.tail_sleeve + 0.1:
+            r = min(R(z) - w, ring_in + (z - zb - p.tail_sleeve - 0.1))   # 45 deg out of the tail ring
+            r = min(r, sp_in + (0.0 - z))                                  # 45 deg into the nose spigot
+            inner.append((r, z))
+    inner += [(sp_in, 0.0), (sp_in, p.spigot + 1), (0, p.spigot + 1)]
     cut.append(revolve(inner))
-    cut.append(cyl(p.bay_r, p.z_tail_joint - 5.5, p.z_tail_joint + 1.5))
-    cut.append(revolve([(0, zA), (body_r(zA) - p.wall, zA),
-                        (p.bay_r - 0.1, zA - (body_r(zA) - p.wall - p.bay_r + 0.1)), (0, zA - 12)]))
-    # counterbore for the nose coupler ring
-    cut.append(cyl(18.2, -2.5, 0.5))
-    # FC pocket: whole board + 0.5, corners go into the pylon roots, open at the top
+    # hollow the root fairings (skin 0.8), flat 0.8 roof under the joint
+    cut.append(loft([ring(z, off=w + 0.3) for z in np.linspace(-17.5, -0.8, 40)]) ^ cyl(40, -15.0, -0.8))
+    # FC pocket: board + 0.5, corners into the pylon roots, open at the top
     hb = p.fc_board / 2 + 0.5
-    cut.append(box(-hb, hb, -hb, hb, p.fc_floor, 0.5))
+    cut.append(box(-hb, hb, -hb, hb, p.fc_z, p.spigot + 1))
     for a in MOTOR_ANGLES:
         x, y = motor_xy(a)
-        cut.append(polar(pylon(p.wall_thin, r_tip=p.arm - p.nac_r + p.wall_thin + 0.4), a))
+        cut.append(polar(pylon(off=w), a))
         cut.append(nacelle(hollow=True).translate([x, y, 0]))
-        # lead channel
-        ch = box(15.0, p.arm, -p.chan_w / 2, p.chan_w / 2, p.chan_z[0], p.chan_z[1])
-        cut.append(polar(ch, a))
-        # nacelle bore for the motor cup + T slots
-        cut.append(cyl(p.nac_bore, -6.0, 0.5).translate([x, y, 0]))
-        slot = revolve([(p.nac_bore - 0.3, -5.2), (7.6, -5.2), (7.6, 0.5), (p.nac_bore - 0.3, 0.5)], SEG, 28).rotate([0, 0, -14])
-        leg = revolve([(p.nac_bore - 0.3, -5.2), (7.6, -5.2), (7.6, -3.3), (p.nac_bore - 0.3, -3.3)], SEG, 84).rotate([0, 0, -42])
+        cw, c0, c1 = p.chan
+        cut.append(polar(box(18.0, p.arm, -cw / 2, cw / 2, c1, c0), a))
+        # T slots for the motor cup (enter from the top, turn either way)
+        rr, ro = p.nac_bore - 0.3, 7.6
+        entry = revolve([(rr, -5.2), (ro, -5.2), (ro, 0.5), (rr, 0.5)], SEG, 28).rotate([0, 0, -14])
+        leg = revolve([(rr, -5.2), (ro, -5.2), (ro, -3.1), (rr, -3.1)], SEG, 84).rotate([0, 0, -42])
         for k in (0, 180):
-            cut.append((slot + leg).rotate([0, 0, a + 90 + k]).translate([x, y, 0]))
-        # FC screw pilot
-        hx = p.fc_spacing / 2 * math.copysign(1, x)
-        hy = p.fc_spacing / 2 * math.copysign(1, y)
-        cut.append(cyl(p.fc_pilot_d / 2, p.fc_floor - 4.0, p.fc_floor + 0.1, seg=16).translate([hx, hy, 0]))
-    # cooling vents under the FC, between the pylons (diamonds print without support)
-    for a in (0, 90, 180, 270):
-        v = M.hull_points([(10, 0, -4.6), (10, 0, -9.6), (10, -1.8, -7.1), (10, 1.8, -7.1),
-                           (25, 0, -4.6), (25, 0, -9.6), (25, -1.8, -7.1), (25, 1.8, -7.1)])
-        cut.append(polar(v, a))
-    b = b - _u(cut)
-    # FC seats: a 2.4 mm floor bridging the pylon root under each FC corner
+            cut.append((entry + leg).rotate([0, 0, a + 90 + k]).translate([x, y, 0]))
+    # T slots for the tail sleeve lugs at 0 / 180 deg
+    rr, ro = ring_in - 0.2, ring_in + 1.05
+    entry = revolve([(rr, zb - 1), (ro, zb - 1), (ro, zb + p.tail_sleeve + 0.25), (rr, zb + p.tail_sleeve + 0.25)], SEG, 20).rotate([0, 0, -10])
+    leg = revolve([(rr, zb + 0.4), (ro, zb + 0.4), (ro, zb + p.tail_sleeve + 0.2), (rr, zb + p.tail_sleeve + 0.2)], SEG, 44).rotate([0, 0, -22])
+    cut += [entry + leg, (entry + leg).rotate([0, 0, 180])]
+    b = b - U(cut)
+
+    # FC seats: a 2 mm floor across each pylon root under the board corner,
+    # 45 deg underside toward the axis. Their inner ends also stop the dock.
     seats = []
+    r0 = 14.8
     for a in MOTOR_ANGLES:
         x, y = motor_xy(a)
         sx, sy = math.copysign(1, x), math.copysign(1, y)
-        seat = polar(box(15.2, 23.0, -6.5, 6.5, p.fc_floor - 2.4, p.fc_floor) ^ pylon(), a)
-        seat = seat - cyl(p.fc_pilot_d / 2, p.fc_floor - 5, p.fc_floor + 1, seg=16).translate([13 * sx, 13 * sy, 0])
+        web = M.hull_points([(r, s * 1.6, z) for s in (1, -1) for r, z in
+                             ((r0, p.fc_z), (22.5, p.fc_z), (22.5, -14.0), (r0 + 6.4, -14.0), (r0, p.fc_z - 2.0))])
+        pad = M.hull_points([(r, s * 2.6, z) for s in (1, -1) for r, z in
+                             ((r0, p.fc_z), (22.5, p.fc_z), (22.5, p.fc_z - 1.0), (r0, p.fc_z - 1.0), (r0 + 1.0, p.fc_z - 2.0), (22.5, p.fc_z - 2.0))])
+        seat = polar(web + pad, a) ^ (polar(pylon(), a) + outer_loft(p.z_bed, 0.0, 30))
+        seat = seat - cyl(p.fc_pilot_d / 2, p.fc_z - 4, p.fc_z + 1, seg=24).translate([13 * sx, 13 * sy, 0])
         seats.append(seat)
-    b = b + _u(seats)
-    return b + (battery_ribs() - cyl(p.bay_r, p.z_tail_joint - 6, p.z_tail_joint + 1.5))
+    return b + U(seats)
 
 
 # ------------------------------------------------------------------ nose
@@ -270,171 +340,171 @@ def cam_frame():
     t = math.radians(p.cam_tilt)
     d = np.array([math.sin(t), 0, math.cos(t)])
     e1 = np.array([math.cos(t), 0, -math.sin(t)])
-    L = np.array([4.0 * math.sin(t) / math.sin(math.radians(25)) if p.cam_tilt else 0.0, 0, 37.0])
-    return L, d, e1
-
-
-def disc_pts(c, n, r, k=48):
-    n = n / np.linalg.norm(n)
-    a = np.cross(n, [0, 1, 0]) if abs(n[1]) < 0.9 else np.cross(n, [1, 0, 0])
-    a /= np.linalg.norm(a)
-    b = np.cross(n, a)
-    th = np.linspace(0, 2 * math.pi, k, endpoint=False)
-    return [tuple(c + r * (math.cos(u) * a + math.sin(u) * b)) for u in th]
-
-
-def nose_hull(off, z_base=0.0, r_base=None):
-    L, d, _ = cam_frame()
-    pts = []
-    rb = p.fus_r - off if r_base is None else r_base
-    pts += disc_pts(np.array([0, 0, z_base]), np.array([0, 0, 1.0]), rb)
-    prof = [(8, 19.4), (13, 19.1), (18, 18.3), (24, 16.4), (30, 13.6)]
-    for z, r in prof:
-        u = z / L[2]
-        pts += disc_pts(np.array([L[0] * u * u, 0, z]), np.array([0, 0, 1.0]), r - off)
-    front_r = 10.5
-    pts += disc_pts(L - d * off, d, front_r - off * 0.6)
-    return M.hull_points(pts)
+    A = np.array([0.0, 0, 16.0])
+    s = 0.0
+    for s in np.linspace(0, 60, 12001):
+        q = A + d * s
+        if math.hypot(q[0], q[1]) >= R(q[2]) or q[2] >= p.nose_len:
+            break
+    return A + d * s, d, e1
 
 
 def nose():
-    L, d, e1 = cam_frame()
-    outer = nose_hull(0)
-    inner = nose_hull(0.8, z_base=-0.5, r_base=18.2)
+    w = p.wall
+    zt = p.nose_len
+    zs = list(np.linspace(0, 12, 40)) + list(np.linspace(12.3, zt - 0.05, 90))
+    outer = loft([ring(z) for z in zs])
+    bore = 18.0 + p.fit
+    inner = shell_interior(lambda z: R(max(z, 0.0)), -6, zt, w, clip=(p.spigot + 0.1, zt))
+    inner = inner + cyl(bore, -1, p.spigot + 0.11) + cyl(bore, p.spigot + 0.1, p.spigot + 0.5, bore - 0.4)
     n = outer - inner
-    # lobes that cover the FC corner slots and fair into the pylons
-    for a in MOTOR_ANGLES:
-        lob_pts = [(15, 6.0, 0), (24.8, 4.6, 0), (24.0, 4.4, 1.2), (15, 6.0, 1.2), (16, 4.0, 8.0), (18.6, 3.5, 7.0)]
-        lob = M.hull_points([(r, s * w, z) for r, w, z in lob_pts for s in (1, -1)])
-        # hollow shell, open at the bottom (it only has to cover the FC corner slot)
-        lob_in = M.hull_points([(r - (0.8 if r > 20 else -2), s * (w - 0.8), z - 0.8) for r, w, z in lob_pts for s in (1, -1)])
-        lob = lob - lob_in - inner
-        n = n + polar(lob, a)
-    # camera sleeve, cut at 45 deg so it prints from the inner wall
-    w_out = p.cam_w + 0.3 + 2 * 0.8
-    sleeve = M.cube([w_out, w_out, 40], center=True).translate([0, 0, -20])
+    n = n - revolve([(bore - 0.1, 0.9), (bore + 0.3, 0.9), (bore + 0.3, 1.7), (bore - 0.1, 2.1)])   # snap groove
+    # hollow the root fairings (keep a 0.8 skin)
+    fair = loft([ring(z, off=w + 0.3) for z in np.linspace(-1, 9.5, 32)])
+    n = n - ((fair ^ cyl(40, -1.0, 8.5)) - cyl(bore + 0.8, -2, 12))
+    # camera sleeve, cut by a 45 deg plane that crosses the lowest wall inside the skin
+    L, d, e1 = cam_frame()
     tilt = p.cam_tilt
-    sleeve = sleeve.rotate([0, tilt, 0]).translate(list(L))
-    half = M.cube([200, 200, 200]).translate([-100, -100, 0])
-    # keep z - x >= c  (plane rising at 45 deg toward +x)
-    c = _sleeve_cut_c(L, d, e1, w_out)
-    plane = half.rotate([0, -45, 0]).translate([0, 0, c])
-    sleeve = (sleeve ^ plane) ^ nose_hull(0.3)
-    n = n + sleeve
-    # camera pocket and lens hole
-    pocket = M.cube([p.cam_w + 0.3, p.cam_w + 0.3, 60], center=True).translate([0, 0, -30 - 6.0])
-    lens = M.cylinder(20, p.cam_lens_d / 2, p.cam_lens_d / 2, 48).translate([0, 0, -10])
-    n = n - (pocket + lens).rotate([0, tilt, 0]).translate(list(L))
-    # small intake holes
+    w_out = p.cam_w + 0.3 + 2 * w
+    sleeve = M.cube([w_out, w_out, 22], center=True).translate([0, 0, -11 - 1.0]).rotate([0, tilt, 0]).translate(list(L))
+    k, c = _sleeve_cut(L, d, e1, w_out)
+    keep = M.cube([300, 300, 300]).translate([-150, -150, 0]).rotate([0, 45 * k, 0]).translate([0, 0, c])
+    n = n + (sleeve ^ keep ^ outer)
+    pocket = M.cube([p.cam_w + 0.3, p.cam_w + 0.3, 40], center=True).translate([0, 0, -20 - 6.0])
+    lens = M.cylinder(30, p.cam_lens_d / 2, p.cam_lens_d / 2, 96).translate([0, 0, -15])
+    return n - (pocket + lens).rotate([0, tilt, 0]).translate(list(L))
+
+
+def _sleeve_cut(L, d, e1, w):
+    """45 deg cut plane for the camera sleeve: the sleeve's lowest edge must
+    sit inside the skin, so nothing starts in mid air. Returns (k, c) for the
+    half-space z + k*x >= c."""
+    for k, side in ((-1, -1), (1, 1)):
+        prev_out = None
+        for s in np.linspace(0, 30, 6001):
+            q = L - d * s + side * e1 * (w / 2)
+            inside = abs(q[0]) < R(q[2]) - p.wall + 0.45
+            if side == -1 and not inside:
+                return k, q[2] + k * q[0]
+            if side == 1 and prev_out is True and inside:
+                return k, q[2] + k * q[0]
+            prev_out = not inside
+    return -1, 0.0
+
+
+# ------------------------------------------------------------------ tail
+def hw_cells_z():
+    top = p.fc_z - 2.4 - 4.0 - 0.4           # dock (4 mm) stops under the seat webs
+    return top - p.cell[0], top
+
+
+def tail():
+    w, zt, zj = p.wall, p.z_tip, p.z_bed
+    s_in, s_out = tail_sleeve_r()
+    t = revolve([(0, zt)] + [(R(z), z) for z in np.linspace(zt, zj, 200)][1:] + [(0, zj)])
+    t = t + revolve([(s_in - 0.3, zj - 2.0), (R(zj - 2.0) - w, zj - 2.0), (s_out, zj - 2.0 + (R(zj - 2.0) - w - s_out)),
+                     (s_out, zj + p.tail_sleeve), (s_in - 0.3, zj + p.tail_sleeve)])
+    lug = revolve([(s_out - 0.2, zj + 0.5), (s_out + 0.9, zj + 1.6), (s_out + 0.9, zj + p.tail_sleeve - 0.1),
+                   (s_out - 0.2, zj + p.tail_sleeve - 0.1)], SEG, 16).rotate([0, 0, -8])
+    t = t + lug + lug.rotate([0, 0, 180])
+    c = p.cell
+    z_floor = hw_cells_z()[0] - 0.4
+    cav = shell_interior(R, zt, zj + 6, w, clip=(z_floor, zj - 1.9))
+    cone = revolve([(0, zj - 1.9), (s_in + 0.1, zj - 1.9), (s_in + 0.1 + 80, zj - 1.9 - 80), (0, zj - 1.9 - 80)])
+    cav = (cav ^ cone) + cyl(s_in, zj - 2.05, zj + p.tail_sleeve + 1)
+    hx, hy = c[1] / 2 + 0.3, c[2] + 0.3
+    pyr = M.hull_points([(sx * hx, sy * hy, z_floor + 0.01) for sx in (1, -1) for sy in (1, -1)] +
+                        [(sx * 0.3, sy * 0.3, z_floor - max(hx, hy) + 0.3) for sx in (1, -1) for sy in (1, -1)])
+    t = t - cav - pyr
+    # guide fins near the top (keep dock + cell tops square)
+    fins = []
+    for a, g in ((0, hx), (180, hx), (90, hy), (270, hy)):
+        f = M.hull_points([(r, s * 0.4, z) for s in (1, -1) for r, z in
+                           ((g, zj - 3.0), (30, zj - 3.0), (30, zj - 14.0 - (30 - g)), (g, zj - 14.0))])
+        fins.append(polar(f, a))
+    t = t + (U(fins) ^ revolve([(0, zt)] + [(R(z) - w * 0.5, z) for z in np.linspace(zt, zj, 120)][1:] + [(0, zj)]))
+    # 4 fins = landing legs between the motors, 45 deg bottom edge, foot pads
+    th, foot_r = 0.8, 31.0
+    z_root, z_out, r_low = -52.0, -70.0, 9.0
+    prof = [(R(z_root) - 0.6, z_root), (foot_r, z_out), (foot_r, zt), (foot_r - 1.6, zt), (r_low, zt + (foot_r - 1.6 - r_low))]
+    fin = M.hull_points([(r, s * th / 2, z) for r, z in prof for s in (1, -1)])
+    fin = fin - revolve([(0, zt)] + [(R(z) - w * 0.5, z) for z in np.linspace(zt, zj, 120)][1:] + [(0, zj)])
+    pad = cyl(3.2, zt, zt + 0.8, seg=48).translate([foot_r - 1.4, 0, 0])
     for a in (0, 90, 180, 270):
-        v = M.hull_points([(0, 0, 21), (0, 0, 25), (0, -1.5, 23), (0, 1.5, 23), (30, 0, 21), (30, 0, 25), (30, -1.5, 23), (30, 1.5, 23)])
-        n = n - polar(v, a)
-    return n
-
-
-def _sleeve_cut_c(L, d, e1, w):
-    # lowest z-x on the -x wall of the sleeve that is still inside the nose
-    best = None
-    inner = lambda z: np.interp(z, [0, 8, 13, 18, 24, 30, 37], [18.2, 18.4, 18.1, 17.3, 15.4, 12.6, 9.0])
-    for s in np.linspace(0, 40, 400):
-        q = L - d * s - e1 * (w / 2)
-        if np.hypot(q[0], q[1]) >= inner(q[2]):
-            best = q[2] - q[0]
-            break
-    return best if best is not None else 0.0
+        t = t + polar(fin + pad, a)
+    return t
 
 
 # ------------------------------------------------------------------ small parts
-def ring():
-    r_in, r_out = 17.0, 18.2 - p.fit
-    rg = cyl(r_out, 0, 5.0) - cyl(r_in, -1, 6)
-    # notches in the lower half clear the motor leads at the FC corners
-    for a in MOTOR_ANGLES:
-        rg = rg - polar(box(14, 22, -5.0, 5.0, -1, 2.5), a)
-    return rg  # printed as is: notches up? -> flipped at export (full half on the bed)
-
-
-def tail_cap():
-    z0 = p.z_tail_joint
-    prof = [(0, z0), (p.tail_r, z0), (p.tail_r - 0.1, -84.0), (1.6, p.z_tip), (0, p.z_tip)]
-    c = revolve(prof)
-    bore = cyl(p.bay_r + 1.0 + p.fit, z0 - 5.2, z0 + 0.1)
-    cav = revolve([(0, -84.0), (p.bay_r + 1.0 + p.fit, -84.0), (p.bay_r, -85.5), (0, -85.5 - p.bay_r * 1.25)])
-    c = c - bore - cav
-    # 4 fins between the motors: landing legs + weathervane. Leading edge at
-    # 45 deg so they print with the cap (bore down) without supports.
-    t = 1.2
-    prof = [(p.tail_r - 1.0, z0 - 1.0), (p.fin_r, z0 - 1.0 - (p.fin_r - p.tail_r + 1.0)), (p.fin_r, p.fin_z),
-            (p.fin_r - 3.0, p.fin_z), (6.0, p.z_tip + 2.0), (p.tail_r - 1.0, -86.0)]
-    fin = M.hull_points([(r, s * t / 2, z) for r, z in prof for s in (1, -1)])
-    fin = fin - cyl(p.bay_r + 1.0 + p.fit, z0 - 5.2, z0 + 0.1) - cav
-    for a in (0, 90, 180, 270):
-        c = c + polar(fin, a)
-    # T slots for the lugs (enter, turn either way 25 deg)
-    rr = p.bay_r + 1.0 + p.fit - 0.2
-    ro = p.bay_r + 2.15
-    entry = revolve([(rr, -85.0), (ro, -85.0), (ro, z0 + 0.1), (rr, z0 + 0.1)], SEG, 24).rotate([0, 0, -12])
-    leg = revolve([(rr, -84.9), (ro, -84.9), (ro, -82.0), (rr, -82.0)], SEG, 74).rotate([0, 0, -37])
-    for k in (0, 180):
-        c = c - (entry + leg).rotate([0, 0, k])
-    return c
-
-
 def motor_cup():
-    """motor screws to this first, then it drops into the nacelle and twists"""
-    pl = cyl(p.nac_r, 0, 2.0)
+    """the motor screws to the plate; the plug drops into the nacelle and
+    twists a quarter turn (T slots, lock either way)"""
+    pl = revolve([(0, 0), (p.nac_r, 0), (p.nac_r, 1.3), (p.nac_r - 0.7, 2.0), (0, 2.0)])
     plug = cyl(p.nac_bore - p.fit, -5.0, 0.01) - cyl(5.9, -6, 0.5)
-    lug_prof = [(p.nac_bore - p.fit - 0.2, -3.6), (7.4, -3.6), (7.4, -4.4), (p.nac_bore - p.fit - 0.2, -5.0)]
-    lug = revolve(lug_prof, SEG, 22).rotate([0, 0, -11])
+    lug = revolve([(p.nac_bore - p.fit - 0.2, -3.4), (7.4, -3.4), (7.4, -4.3), (p.nac_bore - p.fit - 0.2, -5.0)], SEG, 22).rotate([0, 0, -11])
     cup = pl + plug + lug.rotate([0, 0, 90]) + lug.rotate([0, 0, 270])
     for i in range(p.motor_holes):
         a = math.radians(45 + i * 360 / p.motor_holes)
-        cup = cup - cyl(p.motor_hole_d / 2, -1, 3, seg=16).translate([p.motor_hole_c / 2 * math.cos(a), p.motor_hole_c / 2 * math.sin(a), 0])
+        cup = cup - cyl(p.motor_hole_d / 2, -1, 3, seg=24).translate([p.motor_hole_c / 2 * math.cos(a), p.motor_hole_c / 2 * math.sin(a), 0])
     cup = cup - cyl(2.75, -1, 3)
-    # lead notch on the inboard side (-x in cup coords = toward the fuselage)
-    cup = cup - box(-9, -4.6, -2.2, 2.2, -1, 3)
+    cup = cup - box(-9, -4.6, -2.2, 2.2, -1, 3)          # lead notch, inboard (-x)
     return cup
 
 
 def dock():
-    """holds the two female BT2.0 plugs; slides up between the fins from the tail"""
+    """holds the two female BT2.0 plugs on top of the cells; its arms stop
+    against the FC seats"""
     c = p.cell
-    d = box(-c[1] / 2 + p.fit, c[1] / 2 - p.fit, -c[2] + p.fit, c[2] - p.fit, 0, p.dock_h)
+    d = box(-c[1] / 2 + p.fit, c[1] / 2 - p.fit, -c[2] + p.fit, c[2] - p.fit, 0, 4.0)
+    for a in MOTOR_ANGLES:
+        d = d + polar(box(0, 15.1, -1.3, 1.3, 2.4, 4.0), a)
     w, h = p.bt_plug
     for s in (1, -1):
-        d = d - box(-w / 2, w / 2, s * c[2] / 2 - h / 2, s * c[2] / 2 + h / 2, -1, p.dock_h + 1)
+        y0 = s * c[2] / 2
+        d = d - box(-w / 2, w / 2, y0 - h / 2, y0 + h / 2, -1, 3.2)
+        d = d - box(-w / 2 + 1.2, w / 2 - 1.2, y0 - h / 2 + 0.9, y0 + h / 2 - 0.9, 3.0, 5)
     return d
 
 
-# ------------------------------------------------------------------ hardware stand-ins (for checks / renders)
+# ------------------------------------------------------------------ stand-ins
 def hw():
     out = {}
     hb = p.fc_board / 2
-    out['fc'] = box(-hb, hb, -hb, hb, p.fc_floor, p.fc_floor + 1.6) + box(-11, 11, -11, 11, p.fc_floor + 1.6, p.fc_floor + 4.0)
-    mot, props = [], []
-    for a in MOTOR_ANGLES:
-        x, y = motor_xy(a)
-        mot.append(cyl(p.motor_d / 2, 2.0, 2.0 + p.motor_h).translate([x, y, 0]))
-        props.append(cyl(p.prop_d / 2, 2.0 + p.prop_z0, 2.0 + p.prop_z1).translate([x, y, 0]))
-    out['motors'] = _u(mot)
-    out['props'] = props
+    out['fc'] = box(-hb, hb, -hb, hb, p.fc_z, p.fc_z + 1.6) + box(-11, 11, -11, 11, p.fc_z + 1.6, p.fc_z + 4.0) + \
+        box(-10, 10, -10, 10, p.fc_z - 1.2, p.fc_z)
+    zm = 2.0
+    out['motors'] = [cyl(p.motor_d / 2, zm, zm + p.motor_h).translate([*motor_xy(a), 0]) for a in MOTOR_ANGLES]
+    out['props'] = [cyl(p.prop_d / 2, zm + p.prop_z0, zm + p.prop_z1).translate([*motor_xy(a), 0]) for a in MOTOR_ANGLES]
     L, d, e1 = cam_frame()
     cam = M.cube([p.cam_w, p.cam_w, p.cam_depth], center=True).translate([0, 0, -6 - p.cam_depth / 2]) + \
-        M.cylinder(6.0, 4.4, 4.4, 32).translate([0, 0, -6])
+        M.cylinder(6.0, 4.4, 4.4, 48).translate([0, 0, -6])
     out['camera'] = cam.rotate([0, p.cam_tilt, 0]).translate(list(L))
-    lc, wc, tc = p.cell
-    z_top = p.z_rib_top - p.dock_h - 0.5
-    out['cells'] = box(-wc / 2, wc / 2, -tc, tc, z_top - lc, z_top)
-    out['z_cells'] = (z_top - lc, z_top)
+    c = p.cell
+    z0, z1 = hw_cells_z()
+    out['cells'] = box(-c[1] / 2, c[1] / 2, -c[2], c[2], z0, z1)
+    out['dock_z'] = z1 + 0.4 + 4.0
     return out
 
 
+def _clean(m):
+    """drop zero-volume slivers and collapse sub-micron edges left by booleans"""
+    comps = [c for c in m.decompose() if c.volume() > 1.0]
+    m = U(comps) if comps else m
+    return m.simplify(0.002)
+
+
 def parts():
-    return {
-        'body': body(),
-        'nose': nose(),
-        'tail_cap': tail_cap(),
-        'ring': ring(),
-        'motor_cup': motor_cup(),
-        'dock': dock(),
-    }
+    return {k: _clean(f()) for k, f in (('body', body), ('nose', nose), ('tail', tail), ('motor_cup', motor_cup), ('dock', dock))}
+
+
+FLIP = {'dock': True, 'motor_cup': True}
+
+
+def print_orient(parts_):
+    out = {}
+    for k, m in parts_.items():
+        if FLIP.get(k):
+            m = m.rotate([180, 0, 0])
+        bb = m.bounding_box()
+        out[k] = m.translate([-(bb[0] + bb[3]) / 2, -(bb[1] + bb[4]) / 2, -bb[2]])
+    return out
