@@ -7,7 +7,7 @@ for k, v in P_.items():
     bb = np.round(v.bounding_box(), 1)
     print(f'{k:10s} vol {v.volume()/1000:6.2f} cm3  genus {v.genus():3d}  z {bb[2]}..{bb[5]}  {v.status()}')
 body, nose, tail = P_['body'], P_['nose'], P_['tail']
-air = body + nose + tail
+air = body + nose + tail + U([fin_in_place(a) for a in (0, 90, 180, 270)])
 for i, pr in enumerate(H['props']):
     print('prop', i, 'gap airframe %.2f' % air.min_gap(pr, 10), ' next prop %.2f' % pr.min_gap(H['props'][(i + 1) % 4], 30))
 for nm, hwm, prt in [('camera', H['camera'], nose), ('fc', H['fc'], air), ('cells', H['cells'], air)]:
@@ -22,14 +22,14 @@ def est_mass(m):
     return 1.24 * (sh + 0.15 * (V - sh)) / 1000
 tot = 0
 for k, v in P_.items():
-    n = {'motor_cup': 4}.get(k, 1); g = est_mass(v) * n; tot += g
+    n = {'motor_cup': 4, 'fin': 4}.get(k, 1); g = est_mass(v) * n; tot += g
     print(f'  {k:10s} x{n}  ~{g:.1f} g')
 print('printed total ~%.1f g  (stock frame+canopy 24.2 g)' % tot)
 items = []
 for k, v in P_.items():
-    n = {'motor_cup': 4}.get(k, 1)
+    n = {'motor_cup': 4, 'fin': 4}.get(k, 1)
     zc = np.mean(np.asarray(v.to_mesh().vert_properties)[:, 2])
-    items.append((est_mass(v) * n, zc if k not in ('motor_cup', 'dock') else (0 if k == 'motor_cup' else -10)))
+    items.append((est_mass(v) * n, zc if k not in ('motor_cup', 'dock', 'fin') else {'motor_cup': 0, 'dock': -10, 'fin': -75}[k]))
 items += [(4 * 3.3, 7), (4 * 0.93, 15), (6.0, -4), (4.0, 22), (25.4, np.mean(hw_cells_z()))]
 G = sum(g for g, _ in items); zc = sum(g * z for g, z in items) / G
 print('AUW ~%.1f g   CG z = %.1f   (feet at %.0f)' % (G, zc, p.z_tip))

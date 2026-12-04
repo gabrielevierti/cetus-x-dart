@@ -52,10 +52,12 @@ class P:
     # shape
     R_fus: float = 19.5            # fuselage radius at the FC
     nose_len: float = 40.0
-    z_bed: float = -24.0           # bottom of the body = nacelle tips = tail joint
+    z_bed: float = -16.0           # bottom of the body = nacelle tips = tail joint
     z_tip: float = -88.0           # tail tip = fin feet
     bump: float = 4.6              # root fairing height (radial) at 45 deg
-    wall: float = 0.8
+    wall: float = 0.8              # nose and tail skins (2 x 0.4)
+    wall_body: float = 1.0         # head, pylons, nacelles (2 x 0.5): it takes the loads
+    fin_t: float = 1.2             # flat printed fins
     nac_r: float = 8.5
     nac_bore: float = 6.65
     spigot: float = 3.0
@@ -214,9 +216,9 @@ def nacelle(hollow=False):
     zs = np.linspace(-6.5, p.z_bed, 70)
     if not hollow:
         return revolve([(0, 0), (p.nac_r, 0)] + [(nac_r(z), z) for z in zs[:-1]] + [(0.5, p.z_bed), (0, p.z_bed)])
-    inner = shell_interior(lambda z: nac_r(z) if z <= 0 else p.nac_r, p.z_bed, 3, p.wall, clip=(p.z_bed + 4.0, -6.0))
+    inner = shell_interior(lambda z: nac_r(z) if z <= 0 else p.nac_r, p.z_bed, 3, p.wall_body, clip=(p.z_bed + 4.0, -6.0))
     # bore for the cup, 45 deg into the hollow
-    ri = p.nac_r - p.wall
+    ri = p.nac_r - p.wall_body
     return inner + revolve([(0, -6.0 - (ri - p.nac_bore) - 0.2), (ri, -6.0 - (ri - p.nac_bore) - 0.2),
                             (ri, -6.0 - (ri - p.nac_bore)), (p.nac_bore, -6.0), (p.nac_bore, 0.5), (0, 0.5)])
 
@@ -225,8 +227,8 @@ def nacelle(hollow=False):
 # planform (r, leading edge z, trailing edge z, thickness). Leading edge on
 # top, rounded. Trailing edge sweeps back toward the nacelle at 60 deg so the
 # blunt base is either on the bed or steeper than 55 deg (upright print).
-PYL = [(16.0, 0.0, -13.0, 11.5), (21.0, 0.0, -13.0, 11.5), (24.0, -0.2, -17.3, 11.3), (27.0, -0.45, -21.6, 11.1),
-       (28.7, -0.6, -24.0, 11.0), (36.0, -1.3, -24.0, 10.8), (41.0, -1.7, -24.0, 10.8), (47.5, -2.0, -24.0, 10.8)]
+PYL = [(16.0, 0.0, -13.0, 11.5), (21.0, 0.0, -13.0, 11.5), (23.0, -0.15, -16.0, 11.3),
+       (30.0, -0.8, -16.0, 11.0), (36.0, -1.3, -16.0, 10.8), (41.0, -1.7, -16.0, 10.8), (47.5, -2.0, -16.0, 10.8)]
 
 
 def pylon_section(r, z_le, z_te, t, off, n=96):
@@ -264,12 +266,12 @@ def pylon(off=0.0):
 
 # ------------------------------------------------------------------ body
 def tail_sleeve_r():
-    out = R(p.z_bed) - p.wall - 1.35
-    return out - 0.8, out
+    out = R(p.z_bed) - p.wall_body - 1.35
+    return out - 1.0, out
 
 
 def body():
-    zb, w = p.z_bed, p.wall
+    zb, w = p.z_bed, p.wall_body
     fc_r = 16.9                                   # FC bay (board edges at 16)
     sp_in, sp_out = 17.2, 18.0                    # nose spigot (in 4 arcs between the FC slots)
     s_in, s_out = tail_sleeve_r()
@@ -326,7 +328,7 @@ def body():
         x, y = motor_xy(a)
         sx, sy = math.copysign(1, x), math.copysign(1, y)
         web = M.hull_points([(r, s * 1.6, z) for s in (1, -1) for r, z in
-                             ((r0, p.fc_z), (22.5, p.fc_z), (22.5, -14.0), (r0 + 6.4, -14.0), (r0, p.fc_z - 2.0))])
+                             ((r0, p.fc_z), (22.5, p.fc_z), (22.5, -12.5), (r0 + 4.9, -12.5), (r0, p.fc_z - 2.0))])
         pad = M.hull_points([(r, s * 2.6, z) for s in (1, -1) for r, z in
                              ((r0, p.fc_z), (22.5, p.fc_z), (22.5, p.fc_z - 1.0), (r0, p.fc_z - 1.0), (r0 + 1.0, p.fc_z - 2.0), (22.5, p.fc_z - 2.0))])
         seat = polar(web + pad, a) ^ (polar(pylon(), a) + outer_loft(p.z_bed, 0.0, 30))
@@ -416,23 +418,39 @@ def tail():
     pyr = M.hull_points([(sx * hx, sy * hy, z_floor + 0.01) for sx in (1, -1) for sy in (1, -1)] +
                         [(sx * 0.3, sy * 0.3, z_floor - max(hx, hy) + 0.3) for sx in (1, -1) for sy in (1, -1)])
     t = t - cav - pyr
-    # guide fins near the top (keep dock + cell tops square)
-    fins = []
-    for a, g in ((0, hx), (180, hx), (90, hy), (270, hy)):
-        f = M.hull_points([(r, s * 0.4, z) for s in (1, -1) for r, z in
-                           ((g, zj - 3.0), (30, zj - 3.0), (30, zj - 14.0 - (30 - g)), (g, zj - 14.0))])
-        fins.append(polar(f, a))
-    t = t + (U(fins) ^ revolve([(0, zt)] + [(R(z) - w * 0.5, z) for z in np.linspace(zt, zj, 120)][1:] + [(0, zj)]))
-    # 4 fins = landing legs between the motors, 45 deg bottom edge, foot pads
-    th, foot_r = 0.8, 31.0
-    z_root, z_out, r_low = -52.0, -70.0, 9.0
-    prof = [(R(z_root) - 0.6, z_root), (foot_r, z_out), (foot_r, zt), (foot_r - 1.6, zt), (r_low, zt + (foot_r - 1.6 - r_low))]
-    fin = M.hull_points([(r, s * th / 2, z) for r, z in prof for s in (1, -1)])
-    fin = fin - revolve([(0, zt)] + [(R(z) - w * 0.5, z) for z in np.linspace(zt, zj, 120)][1:] + [(0, zj)])
-    pad = cyl(3.2, zt, zt + 0.8, seg=48).translate([foot_r - 1.4, 0, 0])
+    # flat tip pad (prints standing on it, and it is the landing point)
+    t = t + cyl(4.0, zt, zt + 1.0, 2.6, seg=96)
+    # slits for the 4 flat printed fins; their tabs also keep the cells square
     for a in (0, 90, 180, 270):
-        t = t + polar(fin + pad, a)
+        t = t - polar(box(5.0, 30.0, -(p.fin_t + 0.25) / 2, (p.fin_t + 0.25) / 2, FIN_TAB[1] - 0.15, FIN_TAB[0] + 0.15), a)
     return t
+
+
+FIN_TAB = (-59.5, -72.0)          # z range of the fin tab that goes through the skin
+
+
+def fin():
+    """one tail fin = landing leg, printed flat (layers in the fin plane, so
+    it does not split along layer lines). Coordinates: x = radius, y = z of
+    the drone, thickness along z. The tab goes through a slit in the tail skin
+    and its inner edge guides the cells; a drop of CA glue holds it."""
+    from shapely.geometry import Polygon
+    zt = p.z_tip
+    c = p.cell
+    g = c[1] / 2 + 0.3                     # tab reaches the cells (worst case of the two widths)
+    z_top, z_te = -58.0, -79.0
+    root = [(R(z) + 0.1, z) for z in np.linspace(z_top, z_te, 40)]
+    outline = root + [(R(z_te) + 2.0, z_te - 1.0), (24.0, zt), (26.8, zt), (28.2, zt + 1.6), (27.2, -80.0)]
+    poly = Polygon(outline).buffer(0.6, quad_segs=8).buffer(-0.6, quad_segs=8)     # round the corners
+    tab = Polygon([(R(z) + 0.5, z) for z in np.linspace(FIN_TAB[0], FIN_TAB[1], 20)] + [(g, FIN_TAB[1]), (g, FIN_TAB[0])])
+    shape = poly.union(tab).buffer(0)
+    pts = list(shape.exterior.coords)[:-1]
+    return M.extrude(CS([_ccw([(float(x), float(y)) for x, y in pts])]), p.fin_t).translate([0, 0, -p.fin_t / 2])
+
+
+def fin_in_place(a):
+    """fin placed on the drone at angle a"""
+    return fin().rotate([90, 0, 0]).rotate([0, 0, a])
 
 
 # ------------------------------------------------------------------ small parts
@@ -457,7 +475,7 @@ def dock():
     c = p.cell
     d = box(-c[1] / 2 + p.fit, c[1] / 2 - p.fit, -c[2] + p.fit, c[2] - p.fit, 0, 4.0)
     for a in MOTOR_ANGLES:
-        d = d + polar(box(0, 15.1, -1.3, 1.3, 2.4, 4.0), a)
+        d = d + polar(box(0, 14.9, -1.3, 1.3, 2.4, 4.0), a)
     w, h = p.bt_plug
     for s in (1, -1):
         y0 = s * c[2] / 2
@@ -494,7 +512,7 @@ def _clean(m):
 
 
 def parts():
-    return {k: _clean(f()) for k, f in (('body', body), ('nose', nose), ('tail', tail), ('motor_cup', motor_cup), ('dock', dock))}
+    return {k: _clean(f()) for k, f in (('body', body), ('nose', nose), ('tail', tail), ('fin', fin), ('motor_cup', motor_cup), ('dock', dock))}
 
 
 FLIP = {'dock': True, 'motor_cup': True}

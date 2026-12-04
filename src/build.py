@@ -24,7 +24,7 @@ def tm(m):
 
 P_ = parts()
 po = print_orient(P_)
-count = {'body': 1, 'nose': 1, 'tail': 1, 'motor_cup': 4, 'dock': 1}
+count = {'body': 1, 'nose': 1, 'tail': 1, 'fin': 4, 'motor_cup': 4, 'dock': 1}
 
 # fit test pieces (in print orientation, bed at z = 0)
 zb = p.z_bed
@@ -58,8 +58,9 @@ def plate(items, name):
 
 c = po['motor_cup']
 plate([(fit['fit_body_top'], 75, 75), (fit['fit_body_bottom'], 75, 185), (fit['fit_tail_top'], 190, 70), (fit['fit_nose_base'], 190, 150),
-       (c, 180, 225), (po['dock'], 225, 225)], 'plate0_fit_test')
+       (c, 180, 225), (po['dock'], 225, 225), (po['fin'], 140, 225)], 'plate0_fit_test')
 plate([(po['body'], 110, 128), (c, 210, 40), (c, 230, 40), (c, 210, 60), (c, 230, 60), (po['dock'], 220, 200)], 'plate1_body_cups_dock')
-plate([(po['nose'], 70, 128), (po['tail'], 180, 128)], 'plate2_nose_tail')
+f = po['fin']
+plate([(po['nose'], 60, 70), (po['tail'], 60, 185), (f, 160, 40), (f, 160, 100), (f, 160, 160), (f, 160, 220)], 'plate2_nose_tail_fins')
 print('problems:', problems)
 print(sorted(os.listdir(OUT)))

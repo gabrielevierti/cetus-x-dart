@@ -178,6 +178,8 @@ def scene(ex=0.0, props=True, section=False, printed=PLA):
     add(P_['body'], printed)
     add(P_['nose'].translate([0, 0, 1.2 * ex]), printed)
     add(P_['tail'].translate([0, 0, -1.0 * ex]), printed)
+    for a in (0, 90, 180, 270):
+        add(fin_in_place(a).translate([0, 0, -1.0 * ex]).translate([*(np.array([math.cos(math.radians(a)), math.sin(math.radians(a)), 0]) * 0.5 * ex)]), printed)
     add(P_['dock'].translate([0, 0, H['dock_z'] - 4.0 - 0.3 * ex]), ACC)
     add(H['cells'].translate([0, 0, -0.75 * ex]), (0.20, 0.42, 0.72))
     add(H['fc'].translate([0, 0, 0.4 * ex]), (0.16, 0.45, 0.26))
